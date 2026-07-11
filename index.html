@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>オンライン対戦じゃんけん</title>
+    <!-- PeerJS（通信用ライブラリ）の読み込み -->
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <style>
+        body { font-family: sans-serif; text-align: center; background-color: #f0f4f8; margin: 0; padding: 20px; }
+        .container { background: white; max-width: 500px; margin: 20px auto; padding: 30px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
+        .btn-hand { font-size: 2.5rem; padding: 15px; margin: 10px; cursor: pointer; border: none; border-radius: 10px; background: #e2e8f0; transition: 0.2s; }
+        .btn-hand:hover { background: #cbd5e1; transform: scale(1.05); }
+        .btn-hand:disabled { opacity: 0.5; cursor: not-allowed; }
+        .status { font-weight: bold; color: #475569; margin: 15px 0; padding: 10px; background: #f1f5f9; border-radius: 6px; }
+        .result-box { display: none; margin-top: 20px; padding: 15px; border-radius: 8px; font-size: 1.2rem; font-weight: bold; }
+        .win { background: #dcfce7; color: #166534; }
+        .lose { background: #fee2e2; color: #991b1b; }
+        .draw { background: #fef9c3; color: #854d0e; }
+        .url-box { background: #e0f2fe; padding: 10px; border-radius: 6px; font-size: 0.9rem; word-break: break-all; margin: 10px 0; }
+        button.copy-btn { padding: 5px 10px; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>オンラインじゃんけん</h1>
+    
+    <!-- ステータス表示 -->
+    <div id="status" class="status">通信準備中...</div>
+
+    <!-- URL共有エリア（ホスト側だけに表示） -->
+    <div id="invite-area" style="display: none;">
+        <p>👇 このURLを友達に送ってね！</p>
+        <div id="share-url" class="url-box">生成中...</div>
+        <button class="copy-btn" onclick="copyURL()">URLをコピー</button>
+    </div>
+
+    <!-- じゃんけんボタン -->
+    <div id="game-buttons" style="display: none;">
+        <p>出す手を選んで相手を待とう！</p>
+        <button class="btn-hand" onclick="selectHand('✊')">✊</button>
+        <button class="btn-hand" onclick="selectHand('✌️')">✌️</button>
+        <button class="btn-hand" onclick="selectHand('🖐️')">🖐️</button>
+    </div>
+
+    <!-- 結果表示 -->
+    <div id="result" class="result-box"></div>
+</div>
+
+<script>
+    const statusEl = document.getElementById('status');
+    const inviteArea = document.getElementById('invite-area');
+    const shareUrlEl = document.getElementById('share-url');
+    const gameButtons = document.getElementById('game-buttons');
+    const resultEl = document.getElementById('result');
+
+    let peer = null;
+    let conn = null;
+    let myHand = null;
+    let opponentHand = null;
+    let isHost = false;
+
+    // URLのパラメータから対戦相手のID（Room ID）があるか確認
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomId = urlParams.get('room');
+
+    if (!roomId) {
+        // --- 自分が部屋を作る側（ホスト） ---
+        isHost = true;
+        peer = new Peer(); // ランダムなIDで通信を開始
+
+        peer.on('open', (id) => {
+            statusEl.innerText = "友達の参加を待っています...";
+            inviteArea.style.display = "block";
+            // 自分のIDを含んだ対戦用URLを作成
+            const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${id}`;
+            shareUrlEl.innerText = inviteUrl;
+        });
+
+        // 友達が接続してきたときの処理
+        peer.on('connection', (connection) => {
+            conn = connection;
+            setupConnection();
+        });
+    } else {
+        // --- 自分が参加する側（ゲスト） ---
+        isHost = false;
+        peer = new Peer();
+
+        peer.on('open', () => {
+            statusEl.innerText = "友達に接続中...";
+            // URLに書いてあるIDの相手に接続を試みる
+            conn = peer.connect(roomId);
+            setupConnection();
+        });
+    }
+
+    // 通信がつながった後の共通処理
+    function setupConnection() {
+        conn.on('open', () => {
+            statusEl.innerText = "対戦相手と接続しました！じゃんけん開始！";
+            inviteArea.style.display = "none";
+            gameButtons.style.display = "block";
+        });
+
+        // 相手からデータ（手）が届いたとき
+        conn.on('data', (data) => {
+            opponentHand = data;
+            checkResult();
+        });
+
+        conn.on('close', () => {
+            statusEl.innerText = "通信が切断されました。";
+            gameButtons.style.display = "none";
+        });
+    }
+
+    // 手を選んだとき
+    function selectHand(hand) {
+        myHand = hand;
+        statusEl.innerText = `あなたは 【${hand}】 を選びました。相手の入力を待っています...`;
+        
+        // ボタンを一時的に無効化
+        disableButtons(true);
+
+        // 相手に自分の手を送信
+        if (conn && conn.open) {
+            conn.send(hand);
+        }
+        
+        // 既に相手の手が届いていれば判定
+        checkResult();
+    }
+
+    // 勝敗の判定
+    function checkResult() {
+        if (!myHand || !opponentHand) return; // お互いの手が揃うまで何もしない
+
+        let msg = "";
+        let cssClass = "";
+
+        if (myHand === opponentHand) {
+            msg = "あいこです！"; cssClass = "draw";
+        } else if (
+            (myHand === '✊' && opponentHand === '✌️') ||
+            (myHand === '✌️' && opponentHand === '🖐️') ||
+            (myHand === '🖐️' && opponentHand === '✊')
+        ) {
+            msg = "あなたの勝ち！🎉"; cssClass = "win";
+        } else {
+            msg = "あなたの負け...😢"; cssClass = "lose";
+        }
+
+        // 結果を表示
+        resultEl.style.display = "block";
+        resultEl.className = `result-box ${cssClass}`;
+        resultEl.innerHTML = `あなた: ${myHand} <br> 相手: ${opponentHand} <br><hr> <strong>${msg}</strong>`;
+        
+        statusEl.innerText = "試合終了！ 再戦する場合はページをリロードしてください。";
+    }
+
+    function disableButtons(bool) {
+        const buttons = gameButtons.getElementsByTagName('button');
+        for (let btn of buttons) { btn.disabled = bool; }
+    }
+
+    function copyURL() {
+        navigator.clipboard.writeText(shareUrlEl.innerText);
+        alert("URLをコピーしました！友達に送ってください。");
+    }
+</script>
+
+</body>
+</html>
